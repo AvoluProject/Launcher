@@ -1,5 +1,5 @@
 # Rename a home icon through Edit; the new label shows on home.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

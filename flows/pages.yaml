@@ -1,5 +1,5 @@
 # Add a second home page from the page previews, then swipe to it and back.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

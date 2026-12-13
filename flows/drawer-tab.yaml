@@ -1,6 +1,6 @@
 # Make a drawer tab holding Maps and YouTube; the tab shows only its apps.
 # (Two apps: the first one in a drawer is missing from the accessibility tree, so it can't be asserted.)
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

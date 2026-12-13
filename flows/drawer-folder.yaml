@@ -1,6 +1,6 @@
 # Put a drawer app into a new folder; the folder shows in the drawer and opens to the app. Then "Sorted with apps" puts
 # it among the apps by name, after Files, not first (#144).
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

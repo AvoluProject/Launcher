@@ -1,5 +1,5 @@
 # Launcher settings open from the drawer's ⋮ menu.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 ---
 - runFlow: common/start.yaml
 - runFlow: common/drawer.yaml

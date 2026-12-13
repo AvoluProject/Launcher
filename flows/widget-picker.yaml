@@ -1,5 +1,5 @@
 # The home menu's Widgets opens the picker; an app opens to sized entries. Nothing is added.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

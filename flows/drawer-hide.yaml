@@ -1,5 +1,5 @@
 # Hide an app from the drawer; "Show hidden apps" brings it back to view.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

@@ -1,5 +1,5 @@
 # Swipe up opens the drawer; tapping an app launches it; launcher comes back.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 ---
 - runFlow: common/start.yaml
 - runFlow: common/drawer.yaml

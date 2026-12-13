@@ -1,5 +1,5 @@
 # A search that matches no app says so and still offers the web search row.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 ---
 - runFlow: common/start.yaml
 - runFlow: common/drawer.yaml

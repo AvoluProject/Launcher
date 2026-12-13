@@ -1,5 +1,5 @@
 # Drawer style "List" puts one app per row: Clock sits below Chrome instead of beside it.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

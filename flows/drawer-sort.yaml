@@ -1,5 +1,5 @@
 # Sorting Z–A puts YouTube above Camera; A–Z puts it back. (Not the first app, which is missing from the accessibility tree.)
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

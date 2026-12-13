@@ -1,5 +1,5 @@
 # Locked layout: long-press on an icon offers no Remove; unlocking brings it back.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

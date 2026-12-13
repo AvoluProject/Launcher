@@ -1,5 +1,5 @@
 # Past the welcome screen of a new install with a fresh layout; nothing when it isn't showing.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 ---
 - runFlow:
     when:

@@ -1,5 +1,5 @@
 # Remove an icon from home, then add it back from the drawer.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml

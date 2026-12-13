@@ -1,5 +1,5 @@
 # Open the drawer. Right after a (re)start a swipe can go unnoticed, so swipe again until it shows (3 tries).
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 ---
 - repeat:
     times: 3

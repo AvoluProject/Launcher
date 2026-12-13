@@ -1,5 +1,5 @@
 # Long-press empty home space for the home menu (Wallpaper, Widgets, Settings, Pages). Retried: see drawer.yaml.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 ---
 - repeat:
     times: 3

@@ -1,5 +1,5 @@
 # Every settings section opens and comes back (Dock is inside Home screen, Night mode inside Look & feel); Backup & restore opens its dialog.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 ---
 - runFlow: common/start.yaml
 - runFlow: common/drawer.yaml

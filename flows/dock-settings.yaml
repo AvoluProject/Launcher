@@ -1,5 +1,5 @@
 # Dock settings change the home screen: with 3 dock icons, Camera moves up onto the home grid.
-appId: dev.vulcanlauncher
+appId: app.avolu.spatiallauncher
 tags: [edits]
 ---
 - runFlow: common/fresh.yaml
