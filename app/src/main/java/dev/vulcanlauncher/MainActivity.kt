@@ -108,6 +108,8 @@ import dev.vulcanlauncher.ui.blend
 import dev.vulcanlauncher.ui.housing
 import dev.vulcanlauncher.ui.housingFace
 import dev.vulcanlauncher.ui.semBlur
+import dev.vulcanlauncher.ui.SpatialSpringInterpolator
+import dev.vulcanlauncher.ui.spatialDockMetrics
 import dev.vulcanlauncher.ui.viewBlur
 import dev.vulcanlauncher.ui.well
 
@@ -821,13 +823,19 @@ class MainActivity : VulcanActivity() {
                 // Landscape: the dock is a column down the right edge; its search bar moves under the pages.
                 if (search == "dockAbove" && !landscape) addView(searchBar())
                 val labels = if (looks.on("dockLabels")) 22 else 0
+                val bg = looks.dockBg()
+                val spatialMetrics =
+                    if (bg == DockBg.SPATIAL) spatialDockMetrics(looks.int("dockIconSize"), labels > 0, landscape)
+                    else null
+                val dockExtent =
+                    spatialMetrics?.extentDp
+                        ?: (looks.int("dockIconSize") + 28 + if (landscape) 0 else labels)
                 addView(
                     dock,
-                    if (landscape) LinearLayout.LayoutParams(((looks.int("dockIconSize") + 28) * dp).toInt(), -1)
-                    else LinearLayout.LayoutParams(-1, ((looks.int("dockIconSize") + 28 + labels) * dp).toInt()),
+                    if (landscape) LinearLayout.LayoutParams((dockExtent * dp).toInt(), -1)
+                    else LinearLayout.LayoutParams(-1, (dockExtent * dp).toInt()),
                 )
                 if (search == "dockBelow" && !landscape) addView(searchBar())
-                val bg = looks.dockBg()
                 // Glass: a light frost that's a little brighter at the top, with a hairline edge; on Samsung it really
                 // blurs the wallpaper behind it.
                 // Housing: an Appliance body standing off the wallpaper, a pill in the housing colour (or the chosen
@@ -848,6 +856,17 @@ class MainActivity : VulcanActivity() {
                                 val i = (5 * dp).toInt()
                                 setLayerInset(1, i, i, i, i)
                             }
+                } else if (bg == DockBg.SPATIAL) {
+                    val metrics = spatialMetrics!!
+                    val c = themed("dockColor", m3.surfaceContainer)
+                    background = spatial.dockSurface(
+                        c,
+                        metrics.cornerRadiusDp * dp,
+                        dp,
+                        horizontalDock = !landscape,
+                    )
+                    elevation = (if (looks.on("dockShadow")) metrics.elevationDp else spatial.elevation.raised) * dp
+                    outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
                 } else if (bg == DockBg.GLASS) {
                     val c = if (looks.str("dockColor") == "system") 0xFFFFFF else looks.color("dockColor") and 0xFFFFFF
                     background =
@@ -1635,6 +1654,32 @@ class MainActivity : VulcanActivity() {
         v.setOnLongClickListener {
             drag.startDrag(it, item)
             true
+        }
+        if (isDock(item.page) && looks.dockBg() == DockBg.SPATIAL) {
+            v.setOnTouchListener { pressedView, event ->
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        pressedView.animate().cancel()
+                        pressedView.animate()
+                            .scaleX(0.94f)
+                            .scaleY(0.94f)
+                            .setDuration(spatial.motion.micro)
+                            .setInterpolator(android.view.animation.DecelerateInterpolator())
+                            .start()
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        pressedView.animate().cancel()
+                        pressedView.animate()
+                            .scaleX(1f)
+                            .scaleY(1f)
+                            .setDuration(spatial.motion.control)
+                            .setInterpolator(SpatialSpringInterpolator(spatial.motion.springDamping))
+                            .start()
+                    }
+                }
+                // Keep click, long-press, drag and accessibility handling with the existing item view.
+                false
+            }
         }
         accessibleActions(
             v,

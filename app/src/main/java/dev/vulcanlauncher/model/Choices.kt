@@ -12,15 +12,16 @@ enum class DockBg(val key: String) {
     NONE("none"),
     RECT("rect"),
     ROUNDED("rounded"),
-    CARD("card");
+    CARD("card"),
+    SPATIAL("spatial");
 
     /** Housing, card and glass docks float above the bottom edge instead of running under the navigation bar. */
     val floats
-        get() = this == HOUSING || this == CARD || this == GLASS
+        get() = this == HOUSING || this == CARD || this == GLASS || this == SPATIAL
 
     /** Dock transparency only tints the plain shapes; the housing, glass and no background ignore it. */
     val usesAlpha
-        get() = this != HOUSING && this != GLASS && this != NONE
+        get() = this != HOUSING && this != GLASS && this != NONE && this != SPATIAL
 
     /** No background has no colour to use. */
     val usesColor

@@ -81,6 +81,7 @@
     <string name="dockBg_rect">Rectangle</string>
     <string name="dockBg_rounded">Rounded</string>
     <string name="dockBg_card">Card</string>
+    <string name="dockBg_spatial">Spatial</string>
     <string name="set_dockColor">Background color</string>
     <string name="set_dockAlpha">Background opacity</string>
     <string name="set_dockBehindNav">Draw behind navigation bar</string>

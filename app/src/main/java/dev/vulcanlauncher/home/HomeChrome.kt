@@ -7,6 +7,7 @@ import android.view.View
 import dev.vulcanlauncher.HomeState
 import dev.vulcanlauncher.MainActivity
 import dev.vulcanlauncher.drawer.EASE
+import dev.vulcanlauncher.ui.SpatialSpringInterpolator
 
 /** Inputs that decide the visibility, alpha and transforms of home's chrome and surfaces. */
 data class HomeChromeInput(
@@ -276,6 +277,17 @@ class HomeChrome(private val a: MainActivity) {
 
         resetStrayTransforms(a.dockBox)
         resetStrayTransforms(a.indicator)
+        if (becameVisible && !snapAnimations && ValueAnimator.areAnimatorsEnabled()) {
+            a.dockBox.animate().cancel()
+            a.dockBox.scaleX = 0.94f
+            a.dockBox.scaleY = 0.94f
+            a.dockBox.animate()
+                .scaleX(1f)
+                .scaleY(1f)
+                .setDuration(a.spatial.motion.panel)
+                .setInterpolator(SpatialSpringInterpolator(a.spatial.motion.springDamping))
+                .start()
+        }
 
         if (a.content.alpha != state.contentAlpha) a.content.alpha = state.contentAlpha
         val tx = state.contentTranslationXRatio * a.root.width

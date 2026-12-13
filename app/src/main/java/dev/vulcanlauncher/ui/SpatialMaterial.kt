@@ -48,6 +48,9 @@ class SpatialMaterial(val palette: Palette) {
 
     fun surface(color: Int, radius: Float, stroke: Int = 0, strokeWidth: Float = 0f): GradientDrawable =
         SpatialSurfaceDrawable(color, radius, stroke, strokeWidth, edgeLight, edgeShade)
+
+    fun dockSurface(color: Int, radius: Float, density: Float, horizontalDock: Boolean): GradientDrawable =
+        SpatialDockDrawable(color, radius, density, horizontalDock, edgeLight, edgeShade, palette.dark)
 }
 
 /** Canvas-rendered tonal surface: base fill, restrained top light and lower edge definition. */
@@ -88,5 +91,80 @@ class SpatialSurfaceDrawable(
         canvas.drawRoundRect(rect, r, r, highlight)
         wash.shader = null
         highlight.shader = null
+    }
+}
+
+
+/**
+ * Geometry for the floating Spatial dock. The same cross-axis extent is used for the horizontal
+ * phone dock and the vertical landscape dock, so its ends stay capsule-shaped in both orientations.
+ */
+data class SpatialDockMetrics(
+    val extentDp: Int,
+    val cornerRadiusDp: Float,
+    val elevationDp: Float = 8f,
+)
+
+fun spatialDockMetrics(iconSizeDp: Int, labelsEnabled: Boolean, landscape: Boolean): SpatialDockMetrics {
+    val icon = iconSizeDp.coerceIn(32, 128)
+    val labelBand = if (labelsEnabled && !landscape) 22 else 0
+    val extent = icon + 34 + labelBand
+    return SpatialDockMetrics(extentDp = extent, cornerRadiusDp = extent / 2f)
+}
+
+/** Native tonal dock shell with a directional highlight, shaded rim and no blur dependency. */
+class SpatialDockDrawable(
+    color: Int,
+    private val radius: Float,
+    private val density: Float,
+    private val horizontalDock: Boolean,
+    private val edgeLight: Int,
+    private val edgeShade: Int,
+    private val dark: Boolean,
+) : GradientDrawable() {
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rim = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = density.coerceAtLeast(1f)
+    }
+    private val highlightColor = blend(color, Color.WHITE, if (dark) 0.12f else 0.22f)
+    private val shadeColor = blend(color, Color.BLACK, if (dark) 0.22f else 0.09f)
+
+    init {
+        shape = RECTANGLE
+        setColor(color)
+        cornerRadius = radius
+    }
+
+    override fun draw(canvas: Canvas) {
+        super.draw(canvas)
+        val b = bounds
+        if (b.width() <= density * 2f || b.height() <= density * 2f) return
+
+        val inset = (density * 0.85f).coerceAtLeast(0.75f)
+        val rect = RectF(b.left + inset, b.top + inset, b.right - inset, b.bottom - inset)
+        val r = (radius - inset).coerceAtLeast(0f)
+        val x1 = if (horizontalDock) rect.left else rect.right
+        val y1 = if (horizontalDock) rect.bottom else rect.top
+
+        fill.shader = LinearGradient(
+            rect.left, rect.top, x1, y1,
+            intArrayOf(highlightColor, color, shadeColor),
+            floatArrayOf(0f, 0.52f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRoundRect(rect, r, r, fill)
+
+        val inner = RectF(rect).apply { inset(density * 0.7f, density * 0.7f) }
+        val innerRadius = (r - density * 0.7f).coerceAtLeast(0f)
+        rim.shader = LinearGradient(
+            rect.left, rect.top, x1, y1,
+            intArrayOf(edgeLight, edgeShade),
+            floatArrayOf(0f, 1f),
+            Shader.TileMode.CLAMP,
+        )
+        canvas.drawRoundRect(inner, innerRadius, innerRadius, rim)
+        fill.shader = null
+        rim.shader = null
     }
 }
