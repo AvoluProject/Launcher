@@ -1587,7 +1587,7 @@
             "card": "Card",
             "spatial": "Spatial"
           },
-          "description": "Dock. Values: housing (Housing), glass (Glass), none (None), rect (Rectangle), rounded (Rounded), card (Card)., spatial (Spatial)",
+          "description": "Dock. Values: housing (Housing), glass (Glass), none (None), rect (Rectangle), rounded (Rounded), card (Card), spatial (Spatial).",
           "title": "Background",
           "enum": [
             "housing",
