@@ -2175,6 +2175,33 @@ private fun SettingsActivity.drawDockBar(
             paint.color = withAlpha(c, alphaPct * 255 / 100)
             canvas.drawRoundRect(rect, rad, rad, paint)
         }
+        DockBg.SPATIAL -> {
+            val c = parseColorOr(colorVal, m3.surfaceContainer)
+            val rad = h / 2f
+            val light = blend(c, Color.WHITE, if (m3.dark) 0.12f else 0.22f)
+            val shade = blend(c, Color.BLACK, if (m3.dark) 0.22f else 0.09f)
+            paint.style = Paint.Style.FILL
+            paint.shader = LinearGradient(
+                rect.left, rect.top, rect.left, rect.bottom,
+                intArrayOf(light, c, shade),
+                floatArrayOf(0f, 0.52f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            canvas.drawRoundRect(rect, rad, rad, paint)
+            paint.shader = null
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = dp
+            paint.shader = LinearGradient(
+                rect.left, rect.top, rect.left, rect.bottom,
+                intArrayOf(0x30FFFFFF, 0x24000000),
+                floatArrayOf(0f, 1f),
+                Shader.TileMode.CLAMP,
+            )
+            rect.inset(dp, dp)
+            canvas.drawRoundRect(rect, (rad - dp).coerceAtLeast(0f), (rad - dp).coerceAtLeast(0f), paint)
+            paint.shader = null
+            paint.style = Paint.Style.FILL
+        }
         DockBg.NONE -> Unit
     }
 }

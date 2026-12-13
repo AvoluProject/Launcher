@@ -395,7 +395,7 @@ val LOOKS =
             "dockBg",
             R.string.set_dockBg,
             "none",
-            listOf("housing", "glass", "none", "rect", "rounded", "card"),
+            listOf("housing", "glass", "none", "rect", "rounded", "card", "spatial"),
             listOf(
                 R.string.dockBg_housing,
                 R.string.dockBg_glass,
@@ -403,6 +403,7 @@ val LOOKS =
                 R.string.dockBg_rect,
                 R.string.dockBg_rounded,
                 R.string.dockBg_card,
+                R.string.dockBg_spatial,
             ),
         ),
         color(DOCK_GROUP, "dockColor", R.string.set_dockColor, "system", themed = true),
