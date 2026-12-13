@@ -900,7 +900,13 @@ class MainActivity : VulcanActivity() {
     private var arrowStrip: View? = null
 
     private fun pagesBox(search: String): LinearLayout {
-        val dockHeight = ((looks.int("dockIconSize") + 28 + (if (looks.on("dockLabels")) 22 else 0)) * dp).toInt()
+        val dockHeightDp =
+            if (looks.dockBg() == DockBg.SPATIAL) {
+                spatialDockMetrics(looks.int("dockIconSize"), looks.on("dockLabels"), landscape = false).extentDp
+            } else {
+                looks.int("dockIconSize") + 28 + (if (looks.on("dockLabels")) 22 else 0)
+            }
+        val dockHeight = (dockHeightDp * dp).toInt()
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             if (search == "top") addView(searchBar())
