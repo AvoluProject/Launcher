@@ -1,0 +1,272 @@
+package dev.vulcanlauncher
+
+import dev.vulcanlauncher.drawer.TabChipBounds
+import dev.vulcanlauncher.drawer.drawerOpens
+import dev.vulcanlauncher.drawer.drawerPageIndicatorStyle
+import dev.vulcanlauncher.drawer.layoutTabChips
+import dev.vulcanlauncher.drawer.swipeDuration
+import dev.vulcanlauncher.drawer.swipedTab
+import dev.vulcanlauncher.home.indicatorSpacing
+import dev.vulcanlauncher.home.releasePage
+import dev.vulcanlauncher.home.rubberBand
+import dev.vulcanlauncher.home.snapDuration
+import dev.vulcanlauncher.home.unwrap
+import dev.vulcanlauncher.model.DrawerSort
+import dev.vulcanlauncher.model.Group
+import dev.vulcanlauncher.model.GroupType
+import dev.vulcanlauncher.model.SortKey
+import dev.vulcanlauncher.model.arranged
+import dev.vulcanlauncher.model.drawerComparator
+import dev.vulcanlauncher.model.frequentApps
+import dev.vulcanlauncher.model.groupsOfApps
+import dev.vulcanlauncher.model.tabApps
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class DrawerPullTest {
+    @Test
+    fun releaseOpensByDistanceOrFling() {
+        assertTrue(drawerOpens(0.6f, 0f, 1000f)) // past halfway
+        assertFalse(drawerOpens(0.4f, 0f, 1000f)) // short of halfway
+        assertTrue(drawerOpens(0.1f, 1500f, 1000f)) // short pull, flung up
+        assertFalse(drawerOpens(0.9f, -1500f, 1000f)) // nearly open, flung down
+        assertTrue(drawerOpens(0.35f, 0f, 1000f, 0.3f)) // pulled up past 30%: opens
+        assertFalse(drawerOpens(0.65f, 0f, 1000f, 0.7f)) // pulled down below 70%: closes
+    }
+
+    @Test
+    fun releaseIsQuickerWhenFlungFaster() {
+        assertEquals(200L, swipeDuration(0f, 0.5f)) // slow release: 400 ms per whole travel
+        assertEquals(80L, swipeDuration(10f, 0.5f)) // 10 px/ms: five times quicker
+        assertEquals(80L, swipeDuration(50f, 0.5f)) // never under 80 ms
+        assertEquals(80L, swipeDuration(0f, 0f)) // a tiny remainder still counts as a fifth
+    }
+}
+
+class PagingTest {
+    @Test
+    fun flingSettlesFromWhereTheFingerIs() {
+        assertEquals(2, releasePage(1, 1.3f, -2000f, 500f)) // flung on toward the next page
+        assertEquals(
+            1,
+            releasePage(1, 1.3f, 2000f, 500f),
+        ) // short drag toward 2, flung back: home to 1, not past it to 0
+        assertEquals(1, releasePage(1, 1.6f, 2000f, 500f)) // long drag toward 2, flung back: returns to 1
+        assertEquals(0, releasePage(1, 1.0f, 2000f, 500f)) // flung from rest goes one page
+        assertEquals(1, releasePage(0, 0.45f, 100f, 500f)) // slow release past 40%: on to the next page
+        assertEquals(0, releasePage(0, 0.35f, 100f, 500f)) // slow release short of 40%: back
+        assertEquals(0, releasePage(1, 0.55f, 100f, 500f)) // dragged back from 1 past 40%: on to 0
+        assertEquals(0, releasePage(0, -0.1f, 100f, 500f)) // released in edge overscroll
+    }
+
+    @Test
+    fun wrappingReleaseUsesTheAdjacentSlotAndCanReverse() {
+        assertEquals(-1, releasePage(0, -0.55f, 0f, 500f))
+        assertEquals(4, releasePage(3, 3.55f, 0f, 500f))
+        assertEquals(0, releasePage(0, -0.55f, -900f, 500f))
+        assertEquals(3, releasePage(3, 3.55f, 900f, 500f))
+    }
+
+    @Test
+    fun interruptedWrapIsReadNearWhereThePageGoes() {
+        // 4 pages of 1000 px. A wrap back from page 0 stopped at -999 (page 3 borrowed) heads for page 2 the short way.
+        assertEquals(3001, unwrap(-999, 2000, 4, 1000))
+        // A wrap on from page 3 stopped at 3999 (page 0 borrowed) heads for page 1 forward from just before 0.
+        assertEquals(-1, unwrap(3999, 1000, 4, 1000))
+        // Wrapping on in the same direction keeps the borrowed side.
+        assertEquals(-999, unwrap(-999, -1000, 4, 1000))
+        assertEquals(3999, unwrap(3999, 4000, 4, 1000))
+        // Settling back on the page it left, or anywhere inside the pages: unchanged.
+        assertEquals(-300, unwrap(-300, 0, 4, 1000))
+        assertEquals(1500, unwrap(1500, 3000, 4, 1000))
+        // 2 pages: the second swipe back from 1 (reached by wrapping back from 0) starts just past page 1, not at -999.
+        assertEquals(1001, unwrap(-999, 1000, 2, 1000))
+    }
+
+    @Test
+    fun snapTakesLongerWhenSlower() {
+        assertEquals(750L, snapDuration(500, 1000, 100f, 250f, 1500f)) // slow release: fixed 750 ms
+        assertTrue(
+            snapDuration(500, 1000, 2000f, 250f, 1500f) > snapDuration(500, 1000, 6000f, 250f, 1500f),
+        ) // faster fling, quicker snap
+        assertEquals(
+            snapDuration(500, 1000, 300f, 250f, 1500f),
+            snapDuration(500, 1000, 1500f, 250f, 1500f),
+        ) // floored at the minimum snap speed
+    }
+
+    @Test
+    fun overscrollResistsAndStopsAtTheLimit() {
+        assertEquals(0f, rubberBand(0f, 100f), 0f)
+        assertTrue(rubberBand(50f, 100f) in 1f..50f)
+        assertTrue(rubberBand(10_000f, 100f) < 100f)
+        assertEquals(-rubberBand(50f, 100f), rubberBand(-50f, 100f), 0f)
+    }
+}
+
+class SwipedTabTest {
+    @org.junit.Test
+    fun neighbours() {
+        val keys = listOf("", "work", "Games")
+        org.junit.Assert.assertEquals("work", swipedTab(keys, "", true))
+        org.junit.Assert.assertEquals("", swipedTab(keys, "work", false))
+        org.junit.Assert.assertEquals("", swipedTab(keys, "Games", true))
+        org.junit.Assert.assertEquals("Games", swipedTab(keys, "", false))
+        org.junit.Assert.assertNull(swipedTab(listOf(""), "", true))
+        org.junit.Assert.assertNull(swipedTab(emptyList(), "", true))
+        // Without wrapping, the ends stop.
+        org.junit.Assert.assertNull(swipedTab(keys, "Games", true, wrap = false))
+        org.junit.Assert.assertNull(swipedTab(keys, "", false, wrap = false))
+        org.junit.Assert.assertEquals("work", swipedTab(keys, "", true, wrap = false))
+    }
+}
+
+class DrawerPageIndicatorTest {
+    @Test
+    fun styleFollowsHomeSettingWithSignalFallback() {
+        assertEquals("plain", drawerPageIndicatorStyle("plain"))
+        assertEquals("signal", drawerPageIndicatorStyle("signal"))
+        assertEquals("dots", drawerPageIndicatorStyle("dots"))
+        assertEquals("line", drawerPageIndicatorStyle("line"))
+        assertEquals("signal", drawerPageIndicatorStyle("none"))
+        assertEquals("signal", drawerPageIndicatorStyle(""))
+    }
+
+    @Test
+    fun spacingStaysNominalOnFewPagesAndClampsMonotonicallyOnMany() {
+        val d = 3f // 360 dp phone = 1080 px; avail = 328 dp = 984 px
+        val w = 360 * d
+
+        // 2 and 10 pages fit comfortably at default spacing.
+        for (n in listOf(2, 10)) {
+            val s = indicatorSpacing(w, n, d)
+            assertEquals(24 * d, s.lineSeg, 0.01f)
+            assertEquals(14 * d, s.dotStep, 0.01f)
+            assertEquals(6 * d, s.pillGap, 0.01f)
+        }
+
+        // 20, 30 and 60 pages shrink monotonically without overflowing or jumping back up.
+        val s20 = indicatorSpacing(w, 20, d)
+        val s30 = indicatorSpacing(w, 30, d)
+        val s60 = indicatorSpacing(w, 60, d)
+        assertTrue(s20.lineSeg * 20 <= w - 32 * d + 0.01f)
+        assertTrue(s30.lineSeg < s20.lineSeg)
+        assertTrue(s30.dotStep * 29 <= w - 32 * d + 0.01f)
+        assertTrue(s30.pillGap in 0f..(6 * d))
+        assertTrue(s60.lineSeg < s30.lineSeg)
+        assertTrue(s60.dotStep < s30.dotStep)
+        assertEquals(0f, s60.pillGap, 0.01f)
+    }
+}
+
+class ManualOrderTest {
+    private fun eq(expected: Any?, actual: Any?) = org.junit.Assert.assertEquals(expected, actual)
+
+    @org.junit.Test
+    fun manualSortUsesRankThenLabels() {
+        val keys =
+            listOf(SortKey("Zulu", 0, 0, 0), SortKey("Bravo", 0, 0), SortKey("Mike", 0, 0, 1), SortKey("Alpha", 0, 0))
+        eq(
+            listOf("Zulu", "Mike", "Alpha", "Bravo"),
+            keys.sortedWith(drawerComparator(DrawerSort.MANUAL, java.util.Locale.ENGLISH)).map { it.label },
+        )
+    }
+
+    @org.junit.Test
+    fun tabOnlyFiltersTheOrderItIsGiven() {
+        // The order is drawerList's (DrawerOrderTest.tabGroupRanksAreItsOwnList); tabApps only picks the tab's apps.
+        val groups = listOf(Group("T", GroupType.TAB, listOf("c", "a", "x", "b")))
+        val all = listOf("a", "b", "c")
+        eq(listOf("a", "b", "c"), tabApps(all, groups, "T", emptySet(), true, emptySet(), false))
+        eq(listOf("b", "c"), tabApps(all, groups, "T", setOf("a"), true, emptySet(), false))
+    }
+
+    @org.junit.Test
+    fun arrangingKeepsTheRestBehind() {
+        eq(listOf("c", "a", "b", "x"), arranged(listOf("a", "x", "b", "c"), listOf("c", "a", "b")))
+        eq(listOf("b", "a"), arranged(emptyList(), listOf("b", "a")))
+    }
+
+    @org.junit.Test
+    fun favouritesReplaceMostUsed() {
+        val used = mapOf("a" to 5, "b" to 9, "c" to 0, "h" to 20)
+        val shown = { k: String -> k != "h" && k != "gone" }
+        eq(listOf("b", "a"), frequentApps(emptyList(), used, shown, 4))
+        eq(listOf("c", "a"), frequentApps(listOf("c", "gone", "a"), used, shown, 4))
+        eq(listOf("c"), frequentApps(listOf("c", "a"), used, shown, 1))
+        eq(listOf("b", "a"), frequentApps(listOf("gone"), used, shown, 4))
+    }
+
+    @org.junit.Test
+    fun otherGroupsOfEachApp() {
+        val groups =
+            listOf(
+                Group("A", GroupType.TAB, listOf("x", "y")),
+                Group("B", GroupType.FOLDER, listOf("x")),
+                Group("C", GroupType.TAB, listOf("z")),
+            )
+        eq(mapOf("x" to listOf("A", "B"), "y" to listOf("A"), "z" to listOf("C")), groupsOfApps(groups, null))
+        eq(mapOf("x" to listOf("B"), "z" to listOf("C")), groupsOfApps(groups, "A"))
+    }
+}
+
+class DrawerTabsLayoutTest {
+    @Test
+    fun scrollModeCentersWhenChipsFitAndScrollsWhenOverflowing() {
+        // Two 100px chips + 20px gap = 220px inside 500px (with 20px start/end padding -> 460px inner, offset = 120).
+        val fit = layoutTabChips(listOf(100, 100), 500, 20, 20, 0, 10, 20, 40, wrap = false, rtl = false)
+        assertEquals(500, fit.width)
+        assertEquals(50, fit.height)
+        assertEquals(listOf(TabChipBounds(140, 0, 240, 40), TabChipBounds(260, 0, 360, 40)), fit.chips)
+        assertEquals(fit.chips.first().left, fit.width - fit.chips.last().right)
+
+        // Overflowing chips keep fixed widths and start at paddingStart so HorizontalScrollView scrolls from edge to
+        // edge.
+        val overflow = layoutTabChips(listOf(200, 200, 200), 500, 20, 20, 0, 10, 20, 40, wrap = false, rtl = false)
+        assertEquals(680, overflow.width)
+        assertEquals(
+            listOf(TabChipBounds(20, 0, 220, 40), TabChipBounds(240, 0, 440, 40), TabChipBounds(460, 0, 660, 40)),
+            overflow.chips,
+        )
+
+        // RTL mirrors around the strip width without changing chip widths.
+        val fitRtl = layoutTabChips(listOf(120, 80), 500, 20, 20, 0, 10, 20, 40, wrap = false, rtl = true)
+        assertEquals(listOf(TabChipBounds(240, 0, 360, 40), TabChipBounds(140, 0, 220, 40)), fitRtl.chips)
+    }
+
+    @Test
+    fun wrapModeCentersEachRowAndPreservesChipWidths() {
+        // Single row fits: centered.
+        val oneRow = layoutTabChips(listOf(100, 100), 500, 20, 20, 4, 8, 20, 40, wrap = true, rtl = false)
+        assertEquals(500, oneRow.width)
+        assertEquals(52, oneRow.height)
+        assertEquals(listOf(TabChipBounds(140, 4, 240, 44), TabChipBounds(260, 4, 360, 44)), oneRow.chips)
+
+        // Multiple rows: innerWidth = 300; [140, 140] fits row 1 (total 300 -> offset 0), [100] wraps to row 2
+        // (centered).
+        val twoRows = layoutTabChips(listOf(140, 140, 100), 340, 20, 20, 0, 8, 20, 40, wrap = true, rtl = false)
+        assertEquals(340, twoRows.width)
+        assertEquals(108, twoRows.height)
+        assertEquals(
+            listOf(
+                TabChipBounds(20, 0, 160, 40),
+                TabChipBounds(180, 0, 320, 40),
+                TabChipBounds(120, 60, 220, 100),
+            ),
+            twoRows.chips,
+        )
+
+        // RTL wrap keeps each chip's width and centers each row from right to left.
+        val twoRowsRtl = layoutTabChips(listOf(140, 100, 80), 340, 20, 20, 0, 8, 20, 40, wrap = true, rtl = true)
+        assertEquals(
+            listOf(
+                TabChipBounds(160, 0, 300, 40),
+                TabChipBounds(40, 0, 140, 40),
+                TabChipBounds(130, 60, 210, 100),
+            ),
+            twoRowsRtl.chips,
+        )
+    }
+}

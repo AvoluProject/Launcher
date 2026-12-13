@@ -1,0 +1,877 @@
+package dev.vulcanlauncher.home
+
+import android.appwidget.AppWidgetHostView
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Rect
+import android.graphics.drawable.GradientDrawable
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import dev.vulcanlauncher.MainActivity
+import dev.vulcanlauncher.R
+import dev.vulcanlauncher.importer.RESTORING_WIDGETS
+import dev.vulcanlauncher.model.App
+import dev.vulcanlauncher.model.Item
+import dev.vulcanlauncher.model.editLayout
+import dev.vulcanlauncher.model.isDock
+import dev.vulcanlauncher.model.itemsFromJson
+import dev.vulcanlauncher.model.itemsToJson
+import dev.vulcanlauncher.model.labelOrder
+import dev.vulcanlauncher.model.matchScore
+import dev.vulcanlauncher.model.restoredWidgets
+import dev.vulcanlauncher.model.withWidgets
+import dev.vulcanlauncher.ui.legend
+import dev.vulcanlauncher.ui.listItem
+import dev.vulcanlauncher.ui.pressable
+import dev.vulcanlauncher.ui.searchField
+import dev.vulcanlauncher.ui.symbol
+import dev.vulcanlauncher.ui.text
+import kotlin.math.ceil
+
+/** Where a widget being added will land once Android's bind and setup screens return (#146, #185). */
+enum class WidgetTarget(val key: String) {
+    HOME("home"),
+    NOW("now"),
+    SEARCH_BAR("searchBar");
+
+    companion object {
+        fun of(key: String?) = entries.firstOrNull { it.key == key } ?: HOME
+    }
+}
+
+const val SEARCH_WIDGET_ID = "searchWidgetId"
+
+/**
+ * Home-screen widgets: their views and stacks, and the pick, bind, configure and place flow. Owns the state of a widget
+ * mid-setup.
+ */
+class WidgetFlow(private val a: MainActivity) {
+    /**
+     * The widget being bound or configured. Saved, because the launcher can be killed while the other app's screen is
+     * open.
+     */
+    var pendingWidget: Pair<Int, AppWidgetProviderInfo>? = null
+        set(v) {
+            field = v
+            a.store.data
+                .edit()
+                .putString(
+                    "pendingWidget",
+                    v?.let {
+                        "${it.first} ${it.second.provider.flattenToString()} ${a.um.getSerialNumberForUser(it.second.profile)}"
+                    } ?: "",
+                )
+                .apply()
+        }
+
+    /** Kept across render(), so a widget isn't inflated again (and reset) whenever any item changes. */
+    private val widgetFrames = HashMap<Int, WidgetFrame>()
+
+    /** Widget IDs waiting on an active Undo snackbar, so startup sweep doesn't free them prematurely. */
+    val undoWidgetIds = HashSet<Int>()
+
+    /** Forgets the kept views of every widget not in [ids]. */
+    fun keepViews(ids: Set<Int>) {
+        widgetFrames.keys.retainAll(ids)
+    }
+
+    fun widgetView(item: Item): View? {
+        val info = a.awm.getAppWidgetInfo(item.widgetId) ?: return null
+        // Android's own widget padding, scaled by Widget padding (0–200%, as Lawnchair; #121). Changing it rebuilds
+        // home.
+        return hostFrame(item.widgetId, info, a.looks.int("widgetPadding") / 100f)
+    }
+
+    /** The frame holding widget [id]'s view, made once and reused; [pad] scales Android's own widget padding. */
+    @Suppress("DEPRECATION")
+    private fun hostFrame(id: Int, info: AppWidgetProviderInfo, pad: Float): WidgetFrame? {
+        // A frame that was in a stack still sits in it, moved aside or hidden.
+        widgetFrames[id]?.let {
+            (it.parent as? ViewGroup)?.removeView(it)
+            it.translationX = 0f
+            it.visibility = View.VISIBLE
+            return it
+        }
+        // A widget whose view can't be made leaves its cells empty this time; it must not take home down.
+        val hv: AppWidgetHostView =
+            runCatching { a.host.createView(a.applicationContext, id, info) }
+                .onFailure {
+                    android.util.Log.w("Vulcan", "widget ${info.provider.flattenToShortString()}: no view", it)
+                }
+                .getOrNull() ?: return null
+        val d = AppWidgetHostView.getDefaultPaddingForWidget(a, info.provider, null)
+        hv.setPadding((d.left * pad).toInt(), (d.top * pad).toInt(), (d.right * pad).toInt(), (d.bottom * pad).toInt())
+        hv.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (r - l != or - ol || b - t != ob - ot) {
+                // On initial layout (0 -> size), AppWidgetHostView already inflated its cached RemoteViews for the
+                // saved size; posting reportSize avoids a redundant ~5 ms RemoteViews#applyActions during frame 1.
+                // The frame outlives a rebuild, so this is checked against the view and not home's lifetime.
+                if (ol == 0 && or == 0 && ot == 0 && ob == 0)
+                    hv.post { if (hv.isAttachedToWindow && !a.isDestroyed) reportSize(hv, d) }
+                else reportSize(hv, d)
+            }
+        }
+        roundCorners(hv, a.looks.int("widgetRadius") * a.dp)
+        return WidgetFrame(a).apply { addView(hv) }.also { widgetFrames[id] = it }
+    }
+
+    /** Tells the widget the room it has inside its padding, in dp. [d]: Android's own widget padding. */
+    @Suppress("DEPRECATION")
+    private fun reportSize(hv: AppWidgetHostView, d: Rect) {
+        // updateAppWidgetSize takes Android's own padding off what it is given, so that goes back on first.
+        val w = ((hv.width - hv.paddingLeft - hv.paddingRight + d.left + d.right) / a.dp).toInt()
+        val h = ((hv.height - hv.paddingTop - hv.paddingBottom + d.top + d.bottom) / a.dp).toInt()
+        if (w <= 0 || h <= 0) return
+        // Android 12+: the size list, which widgets with a layout per size choose from (the old call sends none).
+        if (android.os.Build.VERSION.SDK_INT >= 31)
+            hv.updateAppWidgetSize(android.os.Bundle(), listOf(android.util.SizeF(w.toFloat(), h.toFloat())))
+        else hv.updateAppWidgetSize(null, w, h, w, h)
+    }
+
+    /**
+     * Rounds the card a widget draws, not its cell (#109): that card often sits inside the cell, so clipping the cell
+     * missed its corners. As Launcher3's rounded-corner enforcement: the widget's own background view is rounded, and a
+     * widget that already clips its background is left alone.
+     */
+    private fun roundCorners(hv: AppWidgetHostView, radius: Float) {
+        if (radius <= 0) return
+        val box = android.graphics.Rect()
+        hv.outlineProvider =
+            object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(box, radius)
+            }
+        // On each layout of the widget itself (its views come and go with its updates, and each change lays the host
+        // out again), not of the whole window: that walked every widget's views on every layout pass.
+        hv.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            val bg = widgetBackground(hv)
+            if (bg == null || bg.id == android.R.id.background && bg.clipToOutline) {
+                hv.clipToOutline = false
+                return@addOnLayoutChangeListener
+            }
+            val was = android.graphics.Rect(box)
+            box.set(0, 0, bg.width, bg.height)
+            var v: View = bg
+            while (v !== hv) {
+                box.offset(v.left, v.top)
+                v = v.parent as? View ?: return@addOnLayoutChangeListener
+            }
+            hv.clipToOutline = true
+            if (box != was) hv.invalidateOutline()
+        }
+    }
+
+    /**
+     * The view that draws a widget's card: the one marked as its background, else the first view down with a
+     * background. Only children that take up space count: Glance pads its views with hidden stubs and zero-width sizers
+     * (#109).
+     */
+    private fun widgetBackground(hv: ViewGroup): View? {
+        val marked = ArrayList<View>()
+        fun walk(v: View) {
+            if (v.id == android.R.id.background) marked += v
+            (v as? ViewGroup)?.let { g -> repeat(g.childCount) { walk(g.getChildAt(it)) } }
+        }
+        walk(hv)
+        if (marked.size == 1) return marked[0]
+        var v = hv.getChildAt(0) ?: return null
+        while (v.background == null && v is ViewGroup) {
+            val g: ViewGroup = v
+            v =
+                (0 until g.childCount).map(g::getChildAt).singleOrNull {
+                    it.visibility == View.VISIBLE && it.width > 0 && it.height > 0
+                } ?: break
+        }
+        return v
+    }
+
+    /** Which widget of each stack shows, by the stack's first widget id; back to the first after a restart. */
+    private val stackShown = HashMap<Int, Int>()
+
+    /** The widget a stack shows now (a lone widget's own). */
+    fun shownWidget(item: Item) = item.widgetIds.getOrElse(stackShown[item.widgetId] ?: 0) { item.widgetId }
+
+    fun stackView(item: Item): View? {
+        val shown = item.widgetIds.mapNotNull { id -> widgetView(Item(0, 0, 0, widgetId = id))?.let { id to it } }
+        if (shown.size < 2) return shown.firstOrNull()?.second
+        val start = shown.indexOfFirst { it.first == shownWidget(item) }.coerceAtLeast(0)
+        return WidgetStack(a, shown.map { it.second }, start, a.looks.color("labelColor")) {
+            stackShown[item.widgetId] = item.widgetIds.indexOf(shown[it].first)
+        }
+    }
+
+    /** The widget a dragged widget is over, the size it would land at there: dropped there, they stack. */
+    fun stackTarget(cell: CellLayout, px: Float, py: Float, payload: Any?): Item? {
+        val moving = payload as? Item
+        if (!a.drag.dragMoved || moving == null || !moving.isWidget) return null
+        val (w, h) = dropSpan(moving, isDock(cell.page), a.sub, cell.cols, cell.rows)
+        val (fx, fy) = cell.cellAt(px, py)
+        return cell
+            .viewAt(fx, fy)
+            ?.let { a.viewItems[it] }
+            ?.takeIf { it != moving && it.isWidget && it.w == w && it.h == h }
+    }
+
+    /** Takes the shown widget out of its stack to the first free spot (this page first), as a widget of its own. */
+    fun unstack(item: Item) {
+        val id = shownWidget(item)
+        val cols = a.looks.cols * a.sub
+        val rows = a.looks.rows * a.sub
+        // A dock stack counts whole dock columns: on home it takes sub-cells.
+        val (w, h) = dropSpan(item, toDock = false, a.sub, cols, rows)
+        val spot = firstFreeSpot(a.items.filter { !isDock(it.page) }, a.pageLayout.pages, cols, rows, w, h, item.page)
+        if (spot == null) {
+            a.toast(R.string.no_room)
+            return
+        }
+        val i = a.items.indexOf(item)
+        if (i < 0) return // a second tap while the menu fades: the first already took it out
+        stackShown.remove(item.widgetId)
+        a.editItems {
+            it[i] = item.withWidgets(item.widgetIds - id)!!
+            it += Item(spot.page, spot.x, spot.y, w, h, widgetId = id)
+        }
+        a.workspace.snapTo(spot.page)
+    }
+
+    /** Widget ID currently replacing the built-in home search bar, or -1 when using Vulcan's pill (#185). */
+    val searchBarWidgetId: Int
+        get() = a.store.data.getInt(SEARCH_WIDGET_ID, -1)
+
+    /** Replaces the built-in home search bar with [id] (or restores Vulcan's pill for <= 0) and rebuilds home. */
+    fun setSearchBarWidget(id: Int) {
+        val old = searchBarWidgetId
+        if (old > 0 && old != id) {
+            widgetFrames.remove(old)
+            a.host.deleteAppWidgetId(old)
+        }
+        a.store.data.edit().apply { if (id > 0) putInt(SEARCH_WIDGET_ID, id) else remove(SEARCH_WIDGET_ID) }.apply()
+        a.rebuild()
+    }
+
+    /**
+     * Inflates or reuses the replacement search bar widget inside a zero-padding [WidgetFrame] so it sits flush in the
+     * persistent search bar slot without wasted vertical grid margin (#185). Returns null if unset or uninstalled.
+     */
+    fun searchBarWidgetView(): View? {
+        val id = searchBarWidgetId
+        if (id <= 0) return null
+        val info = a.awm.getAppWidgetInfo(id) ?: return null
+        return hostFrame(id, info, 0f)?.apply {
+            setOnLongClickListener {
+                a.searchBarMenu()
+                true
+            }
+        }
+    }
+
+    /** Every widget ID referenced anywhere in Vulcan, used by both view caching and orphan cleanup. */
+    fun heldWidgetIds(): Set<Int> = buildSet {
+        a.items.forEach { addAll(it.widgetIds) }
+        a.store.load(a.sub).items.forEach { addAll(it.widgetIds) }
+        a.nowCards().forEach { addAll(it.widgetIds) }
+        addAll(undoWidgetIds)
+        pendingWidget?.first?.let(::add)
+        searchBarWidgetId.takeIf { it > 0 }?.let(::add)
+    }
+
+    /** Where the widget being added will land, persisted across activity restarts during bind/configure. */
+    private var widgetTarget: WidgetTarget
+        get() {
+            val saved = a.store.data.getString("widgetTarget", null)
+            return if (saved != null) WidgetTarget.of(saved)
+            else if (a.store.data.getBoolean("widgetToNow", false)) WidgetTarget.NOW else WidgetTarget.HOME
+        }
+        set(v) {
+            a.store.data
+                .edit()
+                .putString("widgetTarget", v.key)
+                .putBoolean("widgetToNow", v == WidgetTarget.NOW)
+                .apply()
+        }
+
+    /**
+     * Every profile's widget providers: installedProviders lists only this user's, which leaves work-profile widgets
+     * out.
+     */
+    private fun providers(): List<AppWidgetProviderInfo> =
+        a.launcherApps.profiles.flatMap { u ->
+            runCatching { a.awm.getInstalledProvidersForProfile(u) }.getOrDefault(emptyList())
+        }
+
+    /** Apps that have widgets, as "package serial", for the app menu; listed again when the app list is reloaded. */
+    private var withWidgets: Pair<Map<String, App>, Set<String>>? = null
+
+    /** Whether [app] has widgets. Asking Android lists every provider on the device, too slow for each long-press. */
+    fun hasWidgets(app: App): Boolean {
+        val apps = a.repo.apps
+        val known =
+            withWidgets?.takeIf { it.first === apps }?.second
+                ?: providers()
+                    .map { "${it.provider.packageName} ${a.um.getSerialNumberForUser(it.profile)}" }
+                    .toSet()
+                    .also { withWidgets = apps to it }
+        return "${app.pkg} ${app.serial}" in known
+    }
+
+    /** [pkg] and [user]: only that app's widgets. [target]: where the picked widget lands. */
+    fun pickWidget(
+        pkg: String? = null,
+        toNow: Boolean = false,
+        user: android.os.UserHandle? = null,
+        target: WidgetTarget = if (toNow) WidgetTarget.NOW else WidgetTarget.HOME,
+    ) {
+        // Here, not in each menu: a gesture or an action shortcut can ask for it too. A Now card isn't the home layout.
+        if (a.locked && target != WidgetTarget.NOW) {
+            a.toast(R.string.layout_locked)
+            return
+        }
+        widgetTarget = target
+        pendingSlot = null // a spot whose setup never reported back must not catch this widget
+        val order = labelOrder()
+        val page = a.pages[a.workspace.current]
+        fun ownerOf(info: AppWidgetProviderInfo) =
+            a.repo.apps.values.firstOrNull { it.pkg == info.provider.packageName && it.info.user == info.profile }
+        // One row per app and profile: a work app's widgets are a row of their own, with the work badge on its icon.
+        val groups =
+            providers()
+                .filter { (pkg == null || it.provider.packageName == pkg) && (user == null || it.profile == user) }
+                .groupBy { it.provider.packageName to it.profile }
+                .map { (key, list) ->
+                    val p = key.first
+                    Triple(
+                        p,
+                        ownerOf(list[0])?.let(a.repo::label)
+                            ?: runCatching {
+                                    a.packageManager
+                                        .getApplicationLabel(a.packageManager.getApplicationInfo(p, 0))
+                                        .toString()
+                                }
+                                .getOrDefault(p),
+                        list
+                            .map { it to it.loadLabel(a.packageManager).toString() }
+                            .sortedWith(compareBy(order) { it.second }),
+                    )
+                }
+                .sortedWith(compareBy(order) { it.second })
+        val flat = groups.size <= 1
+        val previewH = (120 * a.dp).toInt()
+        lateinit var d: android.app.AlertDialog
+        // ponytail: a widget with only a previewLayout (Android 12+, no preview image) shows its app icon; inflating
+        // the
+        // layout through an AppWidgetHostView would show the real thing.
+        fun widgetRow(info: AppWidgetProviderInfo, label: String) =
+            LinearLayout(a).apply {
+                orientation = LinearLayout.VERTICAL
+                val pad = (16 * a.dp).toInt()
+                setPadding(pad * 3 / 2, pad / 2, pad * 3 / 2, pad / 2)
+                background = a.pressable(null)
+                addView(
+                    ImageView(context).apply {
+                        adjustViewBounds = true
+                        scaleType = ImageView.ScaleType.FIT_START
+                        maxHeight = previewH
+                        setImageDrawable(info.loadPreviewImage(a, 0) ?: info.loadIcon(a, 0))
+                    },
+                    LinearLayout.LayoutParams(-2, -2),
+                )
+                val (w, h) =
+                    widgetSpan(
+                        info.targetCells(),
+                        info.minWidth,
+                        info.minHeight,
+                        page.cellW.toFloat(),
+                        page.cellH.toFloat(),
+                        page.cols,
+                        page.rows,
+                        a.sub,
+                    )
+                val size = "${cellCount(w, a.sub)}×${cellCount(h, a.sub)}"
+                addView(
+                    TextView(context).apply {
+                        setTextColor(a.m3.onSurface)
+                        textSize = 14f
+                        setPadding(0, pad / 4, 0, 0)
+                        text = "$label ($size)"
+                    },
+                )
+                contentDescription = "$label ($size)"
+                // Once: a second tap before the sheet closes would allocate a second widget and open a second bind
+                // screen.
+                setOnClickListener {
+                    if (d.isShowing) {
+                        d.dismiss()
+                        addWidget(info)
+                    }
+                }
+            }
+        val list = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = android.widget.ScrollView(a).apply { addView(list) }
+        val iconsByGroup = groups.associateWith { (p, _, widgets) ->
+            ownerOf(widgets[0].first)?.let(a.repo::icon)
+                ?: runCatching { a.packageManager.getApplicationIcon(p) }.getOrNull()
+        }
+        var close = {}
+        fun fill(query: String) {
+            close()
+            list.removeAllViews()
+            scroll.scrollTo(0, 0)
+            val searching = query.isNotBlank()
+            val matched = filterWidgets(groups, query, { it.second }, { it.third }, { it.second })
+            if (matched.isEmpty()) {
+                val pad = (24 * a.dp).toInt()
+                list.addView(
+                    a.text(a.getString(R.string.widgets_no_match), 14f, a.m3.onSurfaceVariant).apply {
+                        gravity = Gravity.CENTER
+                        setPadding(pad, pad, pad, pad)
+                    },
+                )
+                return
+            }
+            for ((group, widgets) in matched) {
+                val (_, app, _) = group
+                if (flat) {
+                    widgets.forEach { (info, label) -> list.addView(widgetRow(info, label)) }
+                    continue
+                }
+                val icon = iconsByGroup[group]
+                if (searching) {
+                    list.addView(
+                        a.listItem(
+                            icon,
+                            app,
+                            a.resources.getQuantityString(R.plurals.widget_count, widgets.size, widgets.size),
+                            appIcon = true,
+                            onClick = null,
+                        ),
+                    )
+                    widgets.forEach { (info, label) -> list.addView(widgetRow(info, label)) }
+                    continue
+                }
+                val rows by lazy { widgets.map { (info, label) -> widgetRow(info, label) } }
+                val chevron =
+                    ImageView(a).apply {
+                        setImageDrawable(a.symbol("right"))
+                        if (layoutDirection == View.LAYOUT_DIRECTION_RTL) scaleX = -1f
+                    }
+                lateinit var header: View
+                var open = false
+                header =
+                    a.listItem(
+                        icon,
+                        app,
+                        a.resources.getQuantityString(R.plurals.widget_count, widgets.size, widgets.size),
+                        chevron,
+                        appIcon = true,
+                    ) {
+                        val opening = !open
+                        close()
+                        if (!opening) return@listItem
+                        open = true
+                        chevron.animate().rotation(90f * chevron.scaleX).setDuration(150).start()
+                        val at = list.indexOfChild(header) + 1
+                        rows.forEachIndexed { i, r -> list.addView(r, at + i) }
+                        close = {
+                            rows.forEach(list::removeView)
+                            chevron.animate().rotation(0f).setDuration(150).start()
+                            open = false
+                            close = {}
+                        }
+                        header.post { scroll.smoothScrollTo(0, header.top) }
+                    }
+                list.addView(header)
+            }
+        }
+        fill("")
+        val content: View =
+            if (flat) scroll
+            else {
+                val search =
+                    a.searchField(a.getString(R.string.search_widgets)).apply {
+                        addTextChangedListener(
+                            object : android.text.TextWatcher {
+                                override fun afterTextChanged(e: android.text.Editable?) = fill(e.toString().trim())
+
+                                override fun beforeTextChanged(s: CharSequence?, st: Int, c: Int, af: Int) {}
+
+                                override fun onTextChanged(s: CharSequence?, st: Int, b: Int, c: Int) {}
+                            },
+                        )
+                    }
+                LinearLayout(a).apply {
+                    orientation = LinearLayout.VERTICAL
+                    addView(
+                        search,
+                        LinearLayout.LayoutParams(-1, -2).apply {
+                            setMargins((24 * a.dp).toInt(), (4 * a.dp).toInt(), (24 * a.dp).toInt(), (8 * a.dp).toInt())
+                        },
+                    )
+                    // A fixed height, as in appSwitches: inside a dialog a weighted view can measure to nothing.
+                    addView(
+                        scroll,
+                        LinearLayout.LayoutParams(-1, (a.resources.displayMetrics.heightPixels * 0.62f).toInt()),
+                    )
+                }
+            }
+        d = a.sheet().setTitle(R.string.widgets).setView(content).create().also { it.show() }
+    }
+
+    /** The provider an imported widget's spot asks for, if its app is installed. */
+    fun slotProvider(slot: Item): AppWidgetProviderInfo? =
+        ComponentName(slot.pkg, slot.cls).let { c ->
+            runCatching { a.awm.getInstalledProvidersForProfile(a.repo.userOf(slot.user)) }
+                .getOrNull()
+                ?.firstOrNull { it.provider == c }
+        }
+
+    /** An imported widget's spot: dashed outline, the widget's app icon and name, and a tap to add it. */
+    fun widgetSlotView(item: Item): View {
+        val info = slotProvider(item)
+        val name = info?.loadLabel(a.packageManager) ?: item.cls.substringAfterLast('.')
+        val radius = maxOf(16f, a.looks.int("widgetRadius").toFloat()) * a.dp
+        return LinearLayout(a).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            val p = (8 * a.dp).toInt()
+            setPadding(p, p, p, p)
+            background =
+                a.pressable(
+                    GradientDrawable().apply {
+                        cornerRadius = radius
+                        setColor(0x40000000)
+                        setStroke((1.5f * a.dp).toInt(), 0x99FFFFFF.toInt(), 6 * a.dp, 4 * a.dp)
+                    },
+                    radius,
+                    Color.WHITE,
+                )
+            info?.loadIcon(a, resources.displayMetrics.densityDpi)?.let { d ->
+                addView(
+                    ImageView(context).apply { setImageDrawable(d) },
+                    LinearLayout.LayoutParams((36 * a.dp).toInt(), (36 * a.dp).toInt()),
+                )
+            }
+            addView(
+                a.text(name, 13f, Color.WHITE).apply {
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    gravity = Gravity.CENTER
+                    setShadowLayer(4 * a.dp, 0f, a.dp, 0x66000000)
+                    setPadding(0, (6 * a.dp).toInt(), 0, 0)
+                },
+            )
+            addView(
+                a.legend(
+                        a.getString(if (info == null) R.string.widget_slot_missing else R.string.widget_slot_add),
+                        10f,
+                        0xCCFFFFFF.toInt(),
+                    )
+                    .apply {
+                        maxLines = 1
+                        gravity = Gravity.CENTER
+                        setShadowLayer(4 * a.dp, 0f, a.dp, 0x66000000)
+                    },
+            )
+            contentDescription = a.getString(R.string.widget_slot_describe, name)
+            setOnClickListener { restoreWidget(item) }
+        }
+    }
+
+    /**
+     * An imported widget's spot while its new widget goes through Android's bind and setup screens; kept across
+     * restarts.
+     */
+    var pendingSlot: Item?
+        get() =
+            a.store.data
+                .getString("pendingSlot", "")!!
+                .takeIf { it.isNotEmpty() }
+                ?.let { runCatching { itemsFromJson(it).firstOrNull() }.getOrNull() }
+        set(v) {
+            a.store.data.edit().putString("pendingSlot", v?.let { itemsToJson(listOf(it)) } ?: "").apply()
+        }
+
+    /** Puts a new widget from the same provider into an imported widget's spot. */
+    private fun restoreWidget(slot: Item) {
+        val info =
+            slotProvider(slot)
+                ?: run {
+                    a.toast(R.string.widget_slot_missing_toast)
+                    return
+                }
+        pendingSlot = slot
+        widgetTarget = WidgetTarget.HOME // left set by a Now or search-bar picker that was backed out of
+        addWidget(info)
+    }
+
+    /**
+     * After an import: fills the widget spots one by one. Once the user allows Vulcan to add widgets ("Always allow"),
+     * each binds without asking; widgets with a setup screen show it. Stops at the first "no" or cancel.
+     */
+    fun restoreNextWidget() {
+        if (!a.store.data.getBoolean(RESTORING_WIDGETS, false)) return
+        val next = a.items.firstOrNull { it.isWidgetSlot && slotKey(it) !in skippedSlots && slotProvider(it) != null }
+        if (next != null) {
+            restoreWidget(next)
+            return
+        }
+        skippedSlots.clear()
+        a.store.data.edit().remove(RESTORING_WIDGETS).apply()
+        a.refreshWelcome()
+    }
+
+    /**
+     * Spots whose widget's own setup screen was backed out of during this restore: they stay "Tap to add", the rest go
+     * on.
+     */
+    private val skippedSlots = HashSet<String>()
+
+    private fun slotKey(slot: Item) = "${slot.page} ${slot.x} ${slot.y}"
+
+    /** Backed out of a widget's setup screen: drop that widget, keep its spot, and go on to the next one. */
+    fun skipWidget() {
+        pendingWidget?.let { a.host.deleteAppWidgetId(it.first) }
+        pendingWidget = null
+        pendingSlot?.let { skippedSlots += slotKey(it) }
+        pendingSlot = null
+        restoreNextWidget()
+    }
+
+    private fun addWidget(info: AppWidgetProviderInfo) {
+        val id = a.host.allocateAppWidgetId()
+        pendingWidget = id to info
+        if (a.awm.bindAppWidgetIdIfAllowed(id, info.profile, info.provider, null)) configureWidget()
+        else
+            runCatching {
+                a.startActivityForResult(
+                    Intent(AppWidgetManager.ACTION_APPWIDGET_BIND)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_ID, id)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER, info.provider)
+                        .putExtra(AppWidgetManager.EXTRA_APPWIDGET_PROVIDER_PROFILE, info.profile),
+                    MainActivity.REQ_BIND,
+                )
+            }
+                .onFailure { cancelWidget() }
+    }
+
+    fun configureWidget() {
+        val (id, info) = pendingWidget ?: return
+        // A setup screen that's missing or closed to us throws: the widget is then placed without it. As Launcher3, one
+        // the
+        // widget marks optional is skipped when it can be opened later (Settings in the widget's menu).
+        val optional =
+            android.os.Build.VERSION.SDK_INT >= 31 &&
+                info.widgetFeatures.let { f ->
+                    f and AppWidgetProviderInfo.WIDGET_FEATURE_CONFIGURATION_OPTIONAL != 0 &&
+                        f and AppWidgetProviderInfo.WIDGET_FEATURE_RECONFIGURABLE != 0
+                }
+        if (
+            info.configure == null ||
+                optional ||
+                runCatching {
+                    a.host.startAppWidgetConfigureActivityForResult(
+                        a,
+                        id,
+                        0,
+                        MainActivity.REQ_CONFIG,
+                        balActivityOptions(),
+                    )
+                }
+                    .isFailure
+        )
+            placeWidget()
+    }
+
+    fun placeWidget() {
+        val (id, info) = pendingWidget ?: return
+        val page = a.pages[a.workspace.current]
+        // After a restart the result arrives before the first layout; with no cell size yet the widget would fill the
+        // page.
+        if (page.width == 0) {
+            // On the window, not the page: a rebuild before the first layout replaces the page, and its listener with
+            // it.
+            val window = a.window.decorView
+            window.viewTreeObserver.addOnGlobalLayoutListener(
+                object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+                    override fun onGlobalLayout() {
+                        window.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                        // After this layout pass: views added during it (the widget, and render()'s dock) were never
+                        // laid out.
+                        window.post { if (!a.isDestroyed) placeWidget() }
+                    }
+                },
+            )
+            return
+        }
+        pendingWidget = null
+        val target = widgetTarget
+        widgetTarget = WidgetTarget.HOME
+        when (target) {
+            WidgetTarget.NOW -> {
+                a.saveNowCards(a.nowCards() + Item(0, 0, 0, widgetId = id))
+                if (a.overlay?.kind == OverlayKind.NOW) a.reopenNow()
+                return
+            }
+            WidgetTarget.SEARCH_BAR -> {
+                setSearchBarWidget(id)
+                return
+            }
+            WidgetTarget.HOME -> {}
+        }
+        pendingSlot?.let { slot ->
+            pendingSlot = null
+            val i = a.items.indexOfFirst { it.isWidgetSlot && it.page == slot.page && it.x == slot.x && it.y == slot.y }
+            if (i < 0) a.host.deleteAppWidgetId(id)
+            else a.replace(i, Item(slot.page, slot.x, slot.y, slot.w, slot.h, widgetId = id))
+            restoreNextWidget()
+            return
+        }
+        val (w, h) =
+            widgetSpan(
+                info.targetCells(),
+                info.minWidth,
+                info.minHeight,
+                page.cellW.toFloat(),
+                page.cellH.toFloat(),
+                page.cols,
+                page.rows,
+                a.sub,
+            )
+        if (!a.addItem(Item(a.workspace.current, 0, 0, w, h, widgetId = id), quiet = true)) {
+            a.host.deleteAppWidgetId(id)
+            a.toast(R.string.no_room)
+        }
+    }
+
+    fun cancelWidget() {
+        pendingWidget?.let { a.host.deleteAppWidgetId(it.first) }
+        pendingWidget = null
+        pendingSlot = null
+        a.store.data.edit().remove(RESTORING_WIDGETS).apply()
+        a.refreshWelcome()
+    }
+
+    fun resizeWidget(item: Item) {
+        val v = a.views[item] ?: return
+        val cell = v.parent as? CellLayout ?: return
+        // The clock and imported widget slots resize directly; a gone widget with no live sibling has nothing to
+        // resize.
+        if (!item.isClock && !item.isWidgetSlot && item.widgetIds.none { a.awm.getAppWidgetInfo(it) != null }) return
+        // As Nova, every widget resizes both ways and down to a single cell, whatever its resizeMode and minResize
+        // say (#74, #115): the grid's half cells are finer than a widget declares, and the user sees what still fits.
+        val minW = if (item.isClock) minOf(2 * a.sub, item.w) else 1
+        val minH = if (item.isClock) minOf(a.sub, item.h) else 1
+        if (a.touchExploring) resizeByList(cell, item, v, minW, minH) else a.showResize(cell, item, v, minW, minH)
+    }
+
+    /** TalkBack can't drag the resize handles: the sizes that fit from the widget's top corner, as a list. */
+    private fun resizeByList(
+        cell: CellLayout,
+        item: Item,
+        v: View,
+        minW: Int,
+        minH: Int,
+    ) {
+        val unit = if (isDock(item.page)) 1 else a.sub
+        val sizes =
+            widgetSizes(item.x, item.y, minW, minH, cell.cols, cell.rows)
+                .filter { (w, h) -> a.looks.on("widgetOverlap") || cell.isFree(item.x, item.y, w, h, ignore = v) }
+                // Subgrid: whole-cell steps only, or the list runs to a hundred entries.
+                .filter { (w, h) -> (w == item.w || w % unit == 0) && (h == item.h || h % unit == 0) }
+        a.sheet()
+            .setTitle(R.string.resize)
+            .setItems(
+                sizes
+                    .map { (w, h) ->
+                        "${cellCount(w, unit)} × ${cellCount(h, unit)}"
+                            .let { if (w == item.w && h == item.h) a.getString(R.string.resize_current, it) else it }
+                    }
+                    .toTypedArray(),
+            ) { _, i ->
+                val (w, h) = sizes[i]
+                val at = a.items.indexOf(item)
+                if (at < 0) return@setItems // gone while the list was open
+                a.replace(at, item.copy(w = w, h = h))
+            }
+            .show()
+    }
+
+    /**
+     * After a restore: widget IDs belong to the install that made them. The ones this install doesn't own (another
+     * phone's, or freed by an import or reset since) become spots that add the same widget again, when its app is
+     * installed.
+     */
+    fun dropForeignWidgets() {
+        val s = a.looks.sub // the restored setting; load converts the restored layout to it
+        val providerOf: (Int) -> String? = {
+            a.awm.getAppWidgetInfo(it)?.provider?.let { p -> "${p.packageName}/${p.className}" }
+        }
+        a.store.editLayout(s) { l ->
+            l.copy(items = restoredWidgets(l.items, providerOf) { slotProvider(it) != null })
+        }
+        val homeWidgetIds = a.store.load(s).items.flatMap { it.widgetIds }.toSet()
+        val cards = a.nowCards()
+        val keptCards = cards.filter { c ->
+            if (!c.isWidget) true
+            else {
+                val live = providerOf(c.widgetId)
+                live != null &&
+                    c.pkg.isNotEmpty() &&
+                    c.cls.isNotEmpty() &&
+                    live == "${c.pkg}/${c.cls}" &&
+                    c.widgetId !in homeWidgetIds
+            }
+        }
+        if (keptCards.size != cards.size) a.saveNowCards(keptCards)
+        val searchId = searchBarWidgetId
+        if (searchId > 0 && (providerOf(searchId) == null || searchId in homeWidgetIds)) {
+            a.store.data.edit().remove(SEARCH_WIDGET_ID).apply()
+        }
+    }
+}
+
+/**
+ * The sub-cells a new widget takes: its target cells if it gives them, else its minimum size over the cell size, within
+ * the page. [cellW], [cellH], [cols] and [rows] are in sub-cells; the picker, placing and pinning all use this.
+ */
+fun widgetSpan(
+    target: Pair<Int, Int>?,
+    minW: Int,
+    minH: Int,
+    cellW: Float,
+    cellH: Float,
+    cols: Int,
+    rows: Int,
+    sub: Int,
+): Pair<Int, Int> =
+    (target?.first?.times(sub) ?: if (cellW > 0f) ceil(minW / cellW).toInt() else sub).coerceIn(1, cols) to
+        (target?.second?.times(sub) ?: if (cellH > 0f) ceil(minH / cellH).toInt() else sub).coerceIn(1, rows)
+
+/** [n] sub-cells as whole cells, with a ½ for an odd half cell: "2", "1½", "½". */
+fun cellCount(n: Int, sub: Int) =
+    if (n % sub == 0) "${n / sub}" else "${(n / sub).takeIf { it > 0 }?.toString().orEmpty()}½"
+
+/**
+ * Filters widget [groups] for search [query] (#184): an app whose name matches keeps all of its widgets; otherwise only
+ * matching widgets stay, and groups with none are dropped. A blank query returns every group unchanged.
+ */
+fun <G, W> filterWidgets(
+    groups: List<G>,
+    query: String,
+    appName: (G) -> String,
+    widgetsOf: (G) -> List<W>,
+    widgetLabel: (W) -> String,
+): List<Pair<G, List<W>>> {
+    val q = query.trim()
+    if (q.isEmpty()) return groups.map { it to widgetsOf(it) }
+    return groups.mapNotNull { g ->
+        val all = widgetsOf(g)
+        if (matchScore(appName(g), q) > 0) g to all
+        else all.filter { matchScore(widgetLabel(it), q) > 0 }.takeIf { it.isNotEmpty() }?.let { g to it }
+    }
+}
