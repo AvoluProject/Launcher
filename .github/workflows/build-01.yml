@@ -1,0 +1,81 @@
+name: Build 01 - Spatial Foundation
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/build-01.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: spatial-launcher-build-01
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Import, test and build debug APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout target repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Import and transform upstream launcher core
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ ! -f app/build.gradle.kts ]]; then
+            git clone --depth 1 https://github.com/krishnanunnir/vulcan-launcher.git "$RUNNER_TEMP/vulcan-base"
+            rsync -a --exclude='.git/' --exclude='.github/' "$RUNNER_TEMP/vulcan-base/" ./
+            python3 bootstrap/build01.py .
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -A
+            git commit -m "Build 01: import launcher core and establish Spatial Material"
+            git push origin HEAD:main
+          else
+            echo "Launcher core already imported; building the current Build 01 tree."
+          fi
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android 36 platform and build tools
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Configure Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Run unit tests
+        run: ./gradlew --no-daemon testDebugUnitTest
+
+      - name: Assemble debug APK
+        run: ./gradlew --no-daemon clean assembleDebug
+
+      - name: Verify APK exists
+        shell: bash
+        run: |
+          test -s app/build/outputs/apk/debug/app-debug.apk
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload Build 01 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Spatial-Launcher-Build-01
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
