@@ -114,7 +114,7 @@ fun spatialDockMetrics(iconSizeDp: Int, labelsEnabled: Boolean, landscape: Boole
 
 /** Native tonal dock shell with a directional highlight, shaded rim and no blur dependency. */
 class SpatialDockDrawable(
-    color: Int,
+    private val baseColor: Int,
     private val radius: Float,
     private val density: Float,
     private val horizontalDock: Boolean,
@@ -127,12 +127,12 @@ class SpatialDockDrawable(
         style = Paint.Style.STROKE
         strokeWidth = density.coerceAtLeast(1f)
     }
-    private val highlightColor = blend(color, Color.WHITE, if (dark) 0.12f else 0.22f)
-    private val shadeColor = blend(color, Color.BLACK, if (dark) 0.22f else 0.09f)
+    private val highlightColor = blend(baseColor, Color.WHITE, if (dark) 0.12f else 0.22f)
+    private val shadeColor = blend(baseColor, Color.BLACK, if (dark) 0.22f else 0.09f)
 
     init {
         shape = RECTANGLE
-        setColor(color)
+        setColor(baseColor)
         cornerRadius = radius
     }
 
@@ -149,7 +149,7 @@ class SpatialDockDrawable(
 
         fill.shader = LinearGradient(
             rect.left, rect.top, x1, y1,
-            intArrayOf(highlightColor, color, shadeColor),
+            intArrayOf(highlightColor, baseColor, shadeColor),
             floatArrayOf(0f, 0.52f, 1f),
             Shader.TileMode.CLAMP,
         )
