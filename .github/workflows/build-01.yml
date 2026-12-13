@@ -5,6 +5,9 @@ on:
     branches: [main]
     paths:
       - ".github/workflows/build-01.yml"
+      - "bootstrap/**"
+      - "flows/**"
+      - "app/**"
   workflow_dispatch:
 
 permissions:
@@ -28,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Import and transform upstream launcher core
+      - name: Import core and align fork-specific test flows
         shell: bash
         run: |
           set -euo pipefail
@@ -36,13 +39,14 @@ jobs:
             git clone --depth 1 https://github.com/krishnanunnir/vulcan-launcher.git "$RUNNER_TEMP/vulcan-base"
             rsync -a --exclude='.git/' --exclude='.github/' "$RUNNER_TEMP/vulcan-base/" ./
             python3 bootstrap/build01.py .
+          fi
+          python3 bootstrap/patch_flows.py .
+          if ! git diff --quiet; then
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -A
-            git commit -m "Build 01: import launcher core and establish Spatial Material"
+            git commit -m "Build 01: align fork identity and UI test flows"
             git push origin HEAD:main
-          else
-            echo "Launcher core already imported; building the current Build 01 tree."
           fi
 
       - name: Set up JDK 21
